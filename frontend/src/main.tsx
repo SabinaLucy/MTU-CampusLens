@@ -1562,8 +1562,8 @@ function App() {
                     const recognized = prediction.status === 'recognized' && !!match;
                     return recognized && match ? (
                       <div className="prediction recognition-match">
-                        <div className="recognition-heading"><ShieldCheck size={21}/><strong>Building match found</strong><span className="recognition-confidence">AI estimate: {prediction.confidence || 'Unspecified'}</span></div>
-                        <div className="recognition-detail"><Thumb key={match.id} building={match}/><div><h3>{match.name}</h3><small>Michigan Technological University</small><p>This looks like {match.name}! {match.description}</p></div></div><p className="recognition-intro">Explore the building to learn more about its facilities, available events and location.</p>
+                        <div className="recognition-heading"><Search size={21}/><strong>Possible campus match</strong><span className="recognition-confidence">AI estimate: {prediction.confidence || 'Unspecified'}</span></div>
+                        <div className="recognition-detail"><Thumb key={match.id} building={match}/><div><h3>{match.name}</h3><small>Michigan Technological University</small><p>Please confirm this is {match.name}. {match.description}</p></div></div><p className="recognition-intro">Explore the building to learn more about its facilities, available events and location.</p>
                         <button className="gold-btn" onClick={()=>openBuilding(match.id)}>Explore building <ChevronRight size={16}/></button>
                         
                         <button className="recognition-manual" onClick={()=>{document.getElementById('manual-building-search')?.focus();document.getElementById('manual-building-search')?.scrollIntoView({block:'center',behavior:'smooth'});}}>Not the right building? Search manually</button>

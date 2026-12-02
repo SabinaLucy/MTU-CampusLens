@@ -135,61 +135,71 @@ async def generate(prompt: str, *, image: bytes | None = None, mime: str = 'imag
 
 
 async def recognize(image: bytes, mime: str, buildings: list[dict[str, Any]]) -> dict[str, Any]:
-    candidates = '\n'.join(f"ID {b['id']}: {b['name']} ({b['abbreviation']}); also called {', '.join(b['aliases'])}"
-                           for b in buildings)
-    prompt = f'''You are a campus building visual identification assistant for a STUDENT DEMO.
-{load_skill('campuslens-vision').instructions}
-Only use what is VISIBLE IN THE IMAGE. Do not assume it shows a campus building.
-First independently identify the subject using your general visual knowledge. The following catalog is optional supporting context, not a closed set of answers. Never choose a campus ID merely because it is the closest candidate.
-{candidates}
-If exterior features, signage or clear distinguishing details are missing, return null.
-Even if the image seems to be a campus building, do NOT force a match.
-Return a JSON object with fields: identification (plain-language subject name or description), kind (campus, off_campus, other, uncertain), building_id (integer or null), confidence (low, medium, high),
-evidence (one brief sentence specifying visible cues; no invented facts).
-Set building_id to null unless specific visible evidence supports that exact campus identity. Recognize off-campus landmarks and other subjects freely; do not invent a branch or address. High confidence requires readable identifying signage or distinctive features you can specifically explain. Generic brick, windows or resemblance alone are insufficient.
-Your confidence is an uncalibrated subjective estimate, not a probability.'''
-    response, provider = await generate(prompt, image=image, mime=mime, task='vision', json_mode=True)
+    import re
+    def norm(value):
+        return ' '.join(re.findall(r'[a-z0-9]+', str(value).lower().replace('&',' and ')))
+    prompt = load_skill('campuslens-vision').instructions + """
+Identify the image independently using general visual knowledge. Return JSON:
+identification, location (city/country if known, otherwise empty), kind (building,
+landmark, other, uncertain), confidence (low, medium, high), evidence (visible cues).
+Do not invent identities or locations."""
+    response, provider = await generate(prompt,image=image,mime=mime,task='vision',json_mode=True)
     decision = _json_object(response)
-    identification = str(decision.get('identification') or '')[:300]
-    kind = decision.get('kind', 'uncertain')
-    id_ = decision.get('building_id')
-    confidence = str(decision.get('confidence', 'low')).lower()
-    if kind != 'campus' or type(id_) is not int or not any(b['id'] == id_ for b in buildings) or confidence not in ('high', 'medium'):
-        return {'status': 'identified' if kind in ('off_campus', 'other') and identification and confidence in ('medium', 'high') else 'uncertain', 'identification': identification, 'building_id': None, 'building': None,
-                'confidence': 'low', 'evidence': str(decision.get('evidence',''))[:300],
-                'provider': provider, 'message': identification if kind in ('off_campus', 'other') and identification else 'I cannot confidently match this photo to a campus building. Try another angle or search the directory.'}
-    chosen = next(b for b in buildings if b['id'] == id_)
-    # Optional second opinion against a curated official photograph; no forced match.
-    references = await reference_photos([chosen])
-    if references:
+    name = str(decision.get('identification') or '')[:300]
+    location = str(decision.get('location') or '')[:200]
+    kind = decision.get('kind','uncertain')
+    confidence = str(decision.get('confidence','low')).lower()
+    label = name + (' — '+location if location else '')
+    def result(status, message, chosen=None, verified=False):
+        return dict(status=status, identification=name, building_id=chosen['id'] if chosen else None,
+                    building={k:chosen.get(k) for k in ('id','name','abbreviation','description','address','campus_map_number','map_url','source')} if chosen else None,
+                    confidence='medium' if chosen else confidence, evidence=str(decision.get('evidence',''))[:300],
+                    provider=provider,message=message,reference_verified=verified)
+    if kind in ('other','off_campus') or (location and not any(x in norm(location) for x in ('houghton','michigan tech','michigan technological university'))):
+        return result('identified',label+'. No matching MTU campus building was found.')
+    exact = [b for b in buildings if name and norm(name) in {norm(n) for n in [b['name'],b.get('abbreviation',''),*b.get('aliases',[])] if n}]
+    if kind in ('building','landmark','campus') and len(exact)==1 and confidence in ('medium','high'):
+        return result('recognized','Possible directory match. Confirm before exploring.',exact[0])
+    if buildings and kind in ('building','landmark','campus','uncertain'):
+        async def compare():
+            catalog='\n'.join(f"{b['id']}: {b['name']}" for b in buildings)
+            shortlist,_=await generate('Separate campus matching task. Independent identification: '+label+
+                '\nSuggest up to three plausible candidate IDs or none. Return JSON candidate_ids. Never force a match.\n'+catalog,
+                image=image,mime=mime,task='vision',json_mode=True)
+            ids=_json_object(shortlist).get('candidate_ids',[])
+            candidates=[b for b in buildings if isinstance(ids,list) and b['id'] in ids[:3]]
+            refs=await reference_photos(candidates)
+            if not refs: return None
+            check,_=await generate('Compare first user image with labeled reference photos. Return JSON building_id and verdict (supports, inconclusive, contradicts). Require distinctive visual features; otherwise null.',
+                image=image,mime=mime,task='vision',json_mode=True,references=refs)
+            v=_json_object(check)
+            return next((b for b in candidates if v.get('verdict')=='supports' and b['id']==v.get('building_id') and any(tag.startswith(f"ID {b['id']}:") for tag,_,_ in refs)),None)
         try:
-            check, _ = await generate(
-                'The first image is the user photo; subsequent labeled images are references. '
-                'Assess whether the same building is supported by distinctive visible features. '
-                'Return JSON verdict (supports, contradicts, inconclusive) and evidence. '
-                'Different viewpoints or seasons alone are inconclusive.',
-                image=image, mime=mime, task='vision', json_mode=True, references=references)
-            verification = _json_object(check)
-            if verification.get('verdict') == 'contradicts':
-                return {'status':'uncertain','building_id':None,'building':None,'confidence':'low',
-                        'provider':provider,'evidence':str(verification.get('evidence',''))[:300],
-                        'message':'The available reference photo does not support this match. Try another angle.'}
-        except AIProviderError:
+            chosen=await asyncio.wait_for(compare(),timeout=12)
+            if chosen: return result('recognized','Reference comparison supports a possible match. Confirm before exploring.',chosen,True)
+        except (AIProviderError, asyncio.TimeoutError):
             pass
-
-    return {'status': 'recognized', 'building_id': id_,
-            'building': {k: chosen[k] for k in ('id','name','abbreviation','description','address','campus_map_number','map_url','source')},
-            'confidence': 'medium', 'evidence': str(decision.get('evidence',''))[:300],
-            'provider': provider, 'message': 'AI suggestion only. Confirm before opening the building dashboard.'}
+    return result('identified' if name and confidence in ('medium','high') else 'uncertain',
+                  (label or 'Image uncertain')+'. No reliable MTU campus match was established.')
 
 async def reference_photos(buildings):
     """Fetch only official, explicitly sourced HTTPS photos; bounded, no redirects."""
     refs=[]
     async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
-        for building in buildings[:2]:
+        for building in buildings[:3]:
             url=building.get('image_url') or ''
             source=building.get('image_source') or {}
-            if not isinstance(source,dict) or not source.get('url'):
+            if url.startswith('/buildings/'):
+                from pathlib import Path
+                root=Path(__file__).resolve().parents[3]/'frontend'/'public'
+                path=(root/url.lstrip('/')).resolve()
+                if path.is_relative_to(root.resolve()) and path.is_file() and 0<path.stat().st_size<=1500000:
+                    mime={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}.get(path.suffix.lower())
+                    if mime:
+                        refs.append((f"ID {building['id']}: {building['name']}",path.read_bytes(),mime))
+                        continue
+                url=source if isinstance(source,str) else ''
+            if not (isinstance(source,str) or isinstance(source,dict) and source.get('url')):
                 continue
             parsed=urlparse(url)
             if parsed.scheme!='https' or parsed.hostname not in {'www.mtu.edu','mtu.edu'} or parsed.username or parsed.password or parsed.port not in (None,443):
@@ -205,7 +215,7 @@ async def reference_photos(buildings):
                         if len(data)>1500000:
                             break
                     if 0<len(data)<=1500000:
-                        refs.append((building['name'],bytes(data),mime))
+                        refs.append((f"ID {building['id']}: {building['name']}",bytes(data),mime))
             except httpx.HTTPError:
                 continue
     return refs
