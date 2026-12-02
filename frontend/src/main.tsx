@@ -582,7 +582,9 @@ function App() {
 
   const [page, setPage] = useState<Page>('Home');
   const trail = React.useRef<{page:Page; selected:Building|null; tab:BuildingTab; scroll:number}[]>([]);
-  function goBack(){const previous=trail.current.pop();setPage(previous?.page||'Home');setSelected(previous?.selected||null);setTab(previous?.tab||'Overview');setMobileMenu(false);setError('');requestAnimationFrame(()=>requestAnimationFrame(()=>window.scrollTo({top:previous?.scroll||0,behavior:'instant'})));}
+  const pendingScroll = React.useRef<number|null>(null);
+  React.useLayoutEffect(()=>{if(pendingScroll.current!==null){window.scrollTo({top:pendingScroll.current,behavior:'instant'});pendingScroll.current=null;}},[page,selected]);
+  function goBack(){const previous=trail.current.pop();pendingScroll.current=previous?.scroll||0;setPage(previous?.page||'Home');setSelected(previous?.selected||null);setTab(previous?.tab||'Overview');setMobileMenu(false);setError('');}
   const [mobileMenu, setMobileMenu] = useState(false);
   const [sidebarHidden,setSidebarHidden]=useState(()=>localStorage.getItem('campuslens-sidebar-hidden')==='true');
   useEffect(()=>{localStorage.setItem('campuslens-sidebar-hidden',String(sidebarHidden))},[sidebarHidden]);
@@ -709,17 +711,13 @@ function App() {
   }, [buildings, query]);
 
   function navigate(destination: Page) {
-    if(destination===page&&!selected){setMobileMenu(false);return;}
+    if(destination===page&&!selected){setMobileMenu(false);window.scrollTo({top:0,behavior:'instant'});return;}
+    pendingScroll.current=0;
     trail.current.push({page,selected,tab,scroll:window.scrollY});
     setPage(destination);
     setSelected(null);
     setMobileMenu(false);
     setError('');
-
-    window.scrollTo({
-      top: 0,
-      behavior: 'smooth'
-    });
   }
 
   async function openBuilding(id: number) {
@@ -732,17 +730,13 @@ function App() {
       );
 
       trail.current.push({page,selected,tab,scroll:window.scrollY});
+      pendingScroll.current=0;
       setSelected(building);
       setPrediction(null);
       setTab('Overview');
       setQuestion('');
       setAnswer('');
       setAnswerSources([]);
-
-      window.scrollTo({
-        top: 0,
-        behavior: 'smooth'
-      });
     } catch (e) {
       setError(String(e));
     } finally {
