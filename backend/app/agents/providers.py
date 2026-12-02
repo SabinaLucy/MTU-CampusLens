@@ -143,6 +143,8 @@ Identify the image independently using general visual knowledge. Return JSON:
 identification, location (city/country if known, otherwise empty), kind (building,
 landmark, other, uncertain), confidence (low, medium, high), evidence (visible cues).
 Do not invent identities or locations."""
+    catalog = '\n'.join(f"{b['id']}: {b['name']} ({b.get('abbreviation','')}); aliases: {', '.join(b.get('aliases',[]))}" for b in buildings)
+    prompt += "\nOptional campus context (not a restricted answer list):\n" + catalog + "\nConsider worldwide identities equally. Never force a campus match. Return the exact campus name if supported."
     response, provider = await generate(prompt,image=image,mime=mime,task='vision',json_mode=True)
     decision = _json_object(response)
     name = str(decision.get('identification') or '')[:300]
@@ -151,20 +153,20 @@ Do not invent identities or locations."""
     confidence = str(decision.get('confidence','low')).lower()
     label = name + (' — '+location if location else '')
     def result(status, message, chosen=None, verified=False):
-        return dict(status=status, identification=name, building_id=chosen['id'] if chosen else None,
+        return dict(status=status, identification=chosen['name'] if chosen else name, building_id=chosen['id'] if chosen else None,
                     building={k:chosen.get(k) for k in ('id','name','abbreviation','description','address','campus_map_number','map_url','source')} if chosen else None,
                     confidence='medium' if chosen else confidence, evidence=str(decision.get('evidence',''))[:300],
                     provider=provider,message=message,reference_verified=verified)
-    if kind in ('other','off_campus') or (location and not any(x in norm(location) for x in ('houghton','michigan tech','michigan technological university'))):
+    if kind == 'other':
         return result('identified',label+'. No matching MTU campus building was found.')
     exact = [b for b in buildings if name and norm(name) in {norm(n) for n in [b['name'],b.get('abbreviation',''),*b.get('aliases',[])] if n}]
     if kind in ('building','landmark','campus') and len(exact)==1 and confidence in ('medium','high'):
         return result('recognized','Possible directory match. Confirm before exploring.',exact[0])
-    if buildings and kind in ('building','landmark','campus','uncertain'):
+    if buildings and kind in ('building','landmark','campus','uncertain','off_campus'):
         async def compare():
             catalog='\n'.join(f"{b['id']}: {b['name']}" for b in buildings)
             shortlist,_=await generate('Separate campus matching task. Independent identification: '+label+
-                '\nSuggest up to three plausible candidate IDs or none. Return JSON candidate_ids. Never force a match.\n'+catalog,
+                '\nReconsider the initial identity. Suggest up to three visually plausible candidate IDs or none. Return JSON candidate_ids. Never force a match.\n'+catalog,
                 image=image,mime=mime,task='vision',json_mode=True)
             ids=_json_object(shortlist).get('candidate_ids',[])
             candidates=[b for b in buildings if isinstance(ids,list) and b['id'] in ids[:3]]

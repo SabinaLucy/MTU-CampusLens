@@ -21,7 +21,8 @@ def test_open_recognition(monkeypatch):
 
 def test_independent_landmark(monkeypatch):
     async def fake(prompt, **kwargs):
-        assert 'Dow Environmental' not in prompt
+        assert 'Dow Environmental' in prompt
+        if 'candidate_ids' in prompt: return '{"candidate_ids":[]}', 'mock'
         return '{"kind":"landmark","identification":"Eiffel Tower","location":"Paris, France","confidence":"high"}','mock'
     monkeypatch.setattr(providers,'generate',fake)
     result=asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=1004,name='Dow Environmental')]))
@@ -30,7 +31,7 @@ def test_independent_landmark(monkeypatch):
 
 def test_rekhi_directory_match(monkeypatch):
     async def fake(prompt, **kwargs):
-        assert 'Rekhi Hall' not in prompt
+        assert 'Rekhi Hall' in prompt
         return '{"kind":"building","identification":"Rekhi Hall","location":"Houghton","confidence":"high"}','mock'
     monkeypatch.setattr(providers,'generate',fake)
     result=asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=1,name='Kanwal and Ann Rekhi Hall',aliases=['Rekhi Hall'])]))
@@ -45,3 +46,26 @@ def test_no_reference_no_forced_match(monkeypatch):
     monkeypatch.setattr(providers,'reference_photos',no_refs)
     result=asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=1004,name='Dow Environmental')]))
     assert result['building_id'] is None
+
+
+def test_all_directory_names_match(monkeypatch):
+    import json
+    from pathlib import Path
+    data=json.loads((Path(__file__).resolve().parents[1]/'app/data/buildings.json').read_text())
+    records=data if isinstance(data,list) else data['buildings']
+    for record in records:
+        async def fake(prompt, **kwargs):
+            assert record['name'] in prompt
+            return json.dumps(dict(kind='campus',identification=record['name'],confidence='high')), 'mock'
+        monkeypatch.setattr(providers,'generate',fake)
+        assert asyncio.run(providers.recognize(b'photo','image/jpeg',records))['building_id']==record['id']
+
+def test_foreign_guess_reaches_verification(monkeypatch):
+    async def fake(prompt, **kwargs):
+        if kwargs.get('references'): return '{"building_id":1,"verdict":"supports"}','mock'
+        if 'candidate_ids' in prompt: return '{"candidate_ids":[1]}','mock'
+        return '{"kind":"off_campus","identification":"Allard Hall","location":"Vancouver","confidence":"medium"}','mock'
+    async def refs(buildings): return [('ID 1: Rekhi Hall',b'reference','image/jpeg')]
+    monkeypatch.setattr(providers,'generate',fake)
+    monkeypatch.setattr(providers,'reference_photos',refs)
+    assert asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=1,name='Rekhi Hall')]))['building_id']==1
