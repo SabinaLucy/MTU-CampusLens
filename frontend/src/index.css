@@ -269,3 +269,6 @@
 .sidebar{overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;scrollbar-width:thin;scrollbar-color:var(--muted) transparent}
 .sidebar>*{flex-shrink:0}
 @media(min-width:901px){.sidebar{position:sticky;top:76px;align-self:start;height:calc(100vh - 76px);height:calc(100dvh - 76px);min-height:0}}
+
+/* The home hero remains dark in both themes. */
+.hero .hero-actions .outline-btn,.hero .hero-actions .outline-btn:hover:not(:disabled){color:#fff}
