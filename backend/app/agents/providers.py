@@ -137,48 +137,65 @@ async def generate(prompt: str, *, image: bytes | None = None, mime: str = 'imag
 async def recognize(image: bytes, mime: str, buildings: list[dict[str, Any]]) -> dict[str, Any]:
     import re
     def norm(value):
-        return ' '.join(re.findall(r'[a-z0-9]+', str(value).lower().replace('&',' and ')))
+        return ' '.join(re.findall(r'[a-z0-9]+', str(value).lower().replace('&', ' and ')))
+    def clean(value):
+        if isinstance(value, list):
+            return '; '.join(str(item) for item in value if isinstance(item, str))[:500]
+        return str(value or '')[:500]
+    catalog = '\n'.join(f"ID {b['id']}: {b['name']} ({b.get('abbreviation','')}); aliases: {', '.join(b.get('aliases',[]))}" for b in buildings)
     prompt = load_skill('campuslens-vision').instructions + """
-Identify the image independently using general visual knowledge. Return JSON:
-identification, location (city/country if known, otherwise empty), kind (building,
-landmark, other, uncertain), confidence (low, medium, high), evidence (visible cues).
-Do not invent identities or locations."""
-    catalog = '\n'.join(f"{b['id']}: {b['name']} ({b.get('abbreviation','')}); aliases: {', '.join(b.get('aliases',[]))}" for b in buildings)
-    prompt += "\nOptional campus context (not a restricted answer list):\n" + catalog + "\nConsider worldwide identities equally. Never force a campus match. Return the exact campus name if supported."
-    response, provider = await generate(prompt,image=image,mime=mime,task='vision',json_mode=True)
+Identify the image anywhere in the world. For MTU buildings use the directory below and return the exact integer building_id directly, or null. For other places return their independent name and location.
+Interior and exterior images are equally eligible. Read visible department signs, building names and room identifiers, and consider distinctive architecture. Generic doors, floors, windows, stairs and university logos alone cannot establish a specific building. Never invent readable text or force a match.
+Return JSON: building_id (integer or null), identification, location, kind (building, landmark, campus, off_campus, other, uncertain), confidence (low, medium, high), evidence (one brief sentence), distinctive_evidence (boolean, true only for specific visible identifying cues).
+Confidence is an uncalibrated estimate. Directory is optional context, not a closed answer list.
+""" + catalog
+    response, provider = await generate(prompt, image=image, mime=mime, task='vision', json_mode=True)
     decision = _json_object(response)
     name = str(decision.get('identification') or '')[:300]
     location = str(decision.get('location') or '')[:200]
-    kind = decision.get('kind','uncertain')
+    kind = str(decision.get('kind','uncertain')).lower()
     confidence = str(decision.get('confidence','low')).lower()
+    if confidence not in ('low','medium','high'):
+        confidence = 'low'
+    evidence = clean(decision.get('evidence'))
     label = name + (' — '+location if location else '')
     def result(status, message, chosen=None, verified=False):
-        return dict(status=status, identification=chosen['name'] if chosen else name, building_id=chosen['id'] if chosen else None,
+        return dict(status=status, identification=chosen['name'] if chosen else name,
+                    building_id=chosen['id'] if chosen else None,
                     building={k:chosen.get(k) for k in ('id','name','abbreviation','description','address','campus_map_number','map_url','source')} if chosen else None,
-                    confidence='medium' if chosen else confidence, evidence=str(decision.get('evidence',''))[:300],
-                    provider=provider,message=message,reference_verified=verified)
+                    confidence=confidence, evidence=evidence, provider=provider,
+                    message=message, reference_verified=verified)
     if kind == 'other':
-        return result('identified',label+'. No matching MTU campus building was found.')
-    exact = [b for b in buildings if name and norm(name) in {norm(n) for n in [b['name'],b.get('abbreviation',''),*b.get('aliases',[])] if n}]
-    if kind in ('building','landmark','campus') and len(exact)==1 and confidence in ('medium','high'):
-        return result('recognized','Possible directory match. Confirm before exploring.',exact[0])
+        return result('identified', label+'. No matching MTU campus building was found.')
+    variants = {norm(name), norm(re.sub(r'\s*\([^)]*\)\s*$', '', name))}
+    variants.discard('')
+    exact = [b for b in buildings if variants.intersection({norm(n) for n in [b['name'],b.get('abbreviation',''),*b.get('aliases',[])] if n})]
+    id_ = decision.get('building_id')
+    direct = next((b for b in buildings if type(id_) is int and b['id']==id_), None)
+    conflict = direct is not None and bool(exact) and direct not in exact
+    chosen = None if conflict else direct or (exact[0] if len(exact)==1 else None)
+    local = kind in ('building','landmark','campus') and (not location or any(x in norm(location) for x in ('houghton','michigan tech','michigan technological university','hancock')))
+    if local and chosen and confidence in ('medium','high') and decision.get('distinctive_evidence') is True and evidence:
+        return result('recognized','Possible directory match. Confirm before exploring.',chosen)
     if buildings and kind in ('building','landmark','campus','uncertain','off_campus'):
         async def compare():
-            catalog='\n'.join(f"{b['id']}: {b['name']}" for b in buildings)
-            shortlist,_=await generate('Separate campus matching task. Independent identification: '+label+
-                '\nReconsider the initial identity. Suggest up to three visually plausible candidate IDs or none. Return JSON candidate_ids. Never force a match.\n'+catalog,
+            shortlist,_ = await generate('Separate campus matching task. Independent identification: '+label+
+                '\nSuggest up to three plausible candidate IDs or none based on distinctive visible evidence. Return JSON candidate_ids. Never force a match.\n'+catalog,
                 image=image,mime=mime,task='vision',json_mode=True)
-            ids=_json_object(shortlist).get('candidate_ids',[])
-            candidates=[b for b in buildings if isinstance(ids,list) and b['id'] in ids[:3]]
-            refs=await reference_photos(candidates)
-            if not refs: return None
-            check,_=await generate('Compare first user image with labeled reference photos. Return JSON building_id and verdict (supports, inconclusive, contradicts). Require distinctive visual features; otherwise null.',
+            ids = _json_object(shortlist).get('candidate_ids',[])
+            candidates = ([chosen] if chosen else []) + [b for b in buildings if isinstance(ids,list) and b['id'] in ids[:3] and b != chosen]
+            candidates = candidates[:3]
+            refs = await reference_photos(candidates)
+            if not refs:
+                return None
+            check,_ = await generate('Compare first user image with labeled reference photos. Return JSON building_id and verdict (supports, inconclusive, contradicts). Require distinctive shared visual features; generic similarities are insufficient. Otherwise return null.',
                 image=image,mime=mime,task='vision',json_mode=True,references=refs)
-            v=_json_object(check)
+            v = _json_object(check)
             return next((b for b in candidates if v.get('verdict')=='supports' and b['id']==v.get('building_id') and any(tag.startswith(f"ID {b['id']}:") for tag,_,_ in refs)),None)
         try:
-            chosen=await asyncio.wait_for(compare(),timeout=12)
-            if chosen: return result('recognized','Reference comparison supports a possible match. Confirm before exploring.',chosen,True)
+            verified = await asyncio.wait_for(compare(),timeout=35)
+            if verified:
+                return result('recognized','Reference comparison supports a possible match. Confirm before exploring.',verified,True)
         except (AIProviderError, asyncio.TimeoutError):
             pass
     return result('identified' if name and confidence in ('medium','high') else 'uncertain',

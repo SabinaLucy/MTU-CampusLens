@@ -23,7 +23,7 @@ def test_independent_landmark(monkeypatch):
     async def fake(prompt, **kwargs):
         assert 'Dow Environmental' in prompt
         if 'candidate_ids' in prompt: return '{"candidate_ids":[]}', 'mock'
-        return '{"kind":"landmark","identification":"Eiffel Tower","location":"Paris, France","confidence":"high"}','mock'
+        return '{"kind":"landmark","identification":"Eiffel Tower","location":"Paris, France","confidence":"high","distinctive_evidence":true,"evidence":"Visible Rekhi Hall sign"}','mock'
     monkeypatch.setattr(providers,'generate',fake)
     result=asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=1004,name='Dow Environmental')]))
     assert result['status']=='identified' and result['building_id'] is None
@@ -56,7 +56,7 @@ def test_all_directory_names_match(monkeypatch):
     for record in records:
         async def fake(prompt, **kwargs):
             assert record['name'] in prompt
-            return json.dumps(dict(kind='campus',identification=record['name'],confidence='high')), 'mock'
+            return json.dumps(dict(kind='campus',identification=record['name'],building_id=record['id'],confidence='high',distinctive_evidence=True,evidence='Visible building name sign')), 'mock'
         monkeypatch.setattr(providers,'generate',fake)
         assert asyncio.run(providers.recognize(b'photo','image/jpeg',records))['building_id']==record['id']
 
@@ -69,3 +69,20 @@ def test_foreign_guess_reaches_verification(monkeypatch):
     monkeypatch.setattr(providers,'generate',fake)
     monkeypatch.setattr(providers,'reference_photos',refs)
     assert asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=1,name='Rekhi Hall')]))['building_id']==1
+
+def test_parenthetical_alias_and_clean_evidence(monkeypatch):
+    async def fake(*args, **kwargs):
+        return '{"kind":"building","identification":"Minerals & Materials Engineering Building (M&M)","location":"Houghton","confidence":"medium","distinctive_evidence":true,"evidence":["Visible department sign"]}', 'mock'
+    monkeypatch.setattr(providers,'generate',fake)
+    result=asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=1007,name='Minerals & Materials Engineering Building',aliases=['M&M'])]))
+    assert result['building_id']==1007 and result['evidence']=='Visible department sign'
+
+def test_generic_interior_not_accepted(monkeypatch):
+    async def fake(prompt, **kwargs):
+        if 'candidate_ids' in prompt: return '{"candidate_ids":[3]}','mock'
+        return '{"kind":"building","building_id":3,"identification":"Fisher Hall","confidence":"medium","distinctive_evidence":false,"evidence":"Generic door and floor"}','mock'
+    async def no_refs(buildings): return []
+    monkeypatch.setattr(providers,'generate',fake)
+    monkeypatch.setattr(providers,'reference_photos',no_refs)
+    result=asyncio.run(providers.recognize(b'photo','image/jpeg',[dict(id=3,name='Fisher Hall')]))
+    assert result['building_id'] is None
