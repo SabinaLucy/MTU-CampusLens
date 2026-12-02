@@ -264,3 +264,8 @@
 .outline-btn:hover:not(:disabled){background:var(--goldsoft);color:var(--text)}
 .outline-btn:focus-visible{outline:2px solid #b58a00;outline-offset:3px}
 .main-area.chat-page{margin:0}
+
+/* Independent navigation scrolling; keep the main document scroll unchanged. */
+.sidebar{overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;scrollbar-width:thin;scrollbar-color:var(--muted) transparent}
+.sidebar>*{flex-shrink:0}
+@media(min-width:901px){.sidebar{position:sticky;top:76px;align-self:start;height:calc(100vh - 76px);height:calc(100dvh - 76px);min-height:0}}
